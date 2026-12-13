@@ -598,6 +598,7 @@ class Database:
             """
             SELECT * FROM users
             WHERE reminder_time = ?
+              AND user_id > 0
               AND (last_reminder_day IS NULL OR last_reminder_day <> ?)
             """,
             (hhmm, day),

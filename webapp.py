@@ -4,6 +4,7 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import hmac
+import re
 import json
 import logging
 import secrets
@@ -33,7 +34,7 @@ WEEKDAYS = ("Пн", "Вт", "Ср", "Чт", "Пт", "Сб", "Вс")
 
 
 class ApiError(Exception):
-    def __init__(self, message: str, status: int = 400):
+    def __init__(self, status: int, message: str):
         super().__init__(message)
         self.message = message
         self.status = status
@@ -107,6 +108,26 @@ def validate_init_data(init_data: str, bot_token: str) -> dict | None:
     if not isinstance(user, dict) or not user.get("id"):
         return None
     return user
+
+
+GUEST_KEY_RE = re.compile(r"^[A-Za-z0-9_-]{16,128}$")
+MINIAPP_FILES = {"app.js", "style.css", "config.js", "favicon.svg"}
+
+
+def guest_user(key: str) -> dict | None:
+    """Гость из браузера: стабильный отрицательный id из случайного ключа.
+
+    У Telegram id всегда положительные, поэтому с ними пересечения нет.
+    Сам ключ в базе не хранится — только его хеш.
+    """
+    if not GUEST_KEY_RE.match(key or ""):
+        return None
+    digest = hashlib.sha256(("wortschatz-guest:" + key).encode("utf-8")).digest()
+    return {
+        "id": -(int.from_bytes(digest[:7], "big") + 1000),
+        "first_name": "Гость",
+        "username": "guest",
+    }
 
 
 def _is_local_request() -> bool:
@@ -324,6 +345,8 @@ def create_app(
     dev_user_name: str | None = None,
     bot_token: str | None = None,
     testing: bool = False,
+    guest_mode: bool | None = None,
+    cors_origins: tuple[str, ...] | list[str] | None = None,
 ) -> Flask:
     app = Flask(__name__, static_folder=str(STATIC_DIR), static_url_path="/static")
     app.config.update(
@@ -335,6 +358,10 @@ def create_app(
         ),
         BOT_TOKEN=config.BOT_TOKEN if bot_token is None else bot_token,
         SESSION_HOURS=config.WEBAPP_SESSION_HOURS,
+        GUEST_MODE=config.WEBAPP_GUEST if guest_mode is None else bool(guest_mode),
+        CORS_ORIGINS=tuple(
+            config.WEBAPP_CORS_ORIGINS if cors_origins is None else cors_origins
+        ),
     )
     app.json.ensure_ascii = False
     app.config["TESTING"] = testing
@@ -347,6 +374,8 @@ def create_app(
     def prepare_api():
         if not request.path.startswith("/api/"):
             return
+        if request.method == "OPTIONS":
+            return  # CORS preflight: ответ соберёт after_request
         g.db = Database(app.config["DB_PATH"], seed=False)
         init_data = request.headers.get("X-Telegram-Init-Data", "").strip()
         if init_data:
@@ -356,6 +385,10 @@ def create_app(
             tg_user = validate_init_data(init_data, token)
             if not tg_user:
                 raise ApiError(401, "Не удалось проверить данные Telegram. Открой приложение заново.")
+        elif app.config["GUEST_MODE"] and request.headers.get("X-Guest-Key"):
+            tg_user = guest_user(request.headers.get("X-Guest-Key", "").strip())
+            if not tg_user:
+                raise ApiError(401, "Некорректный гостевой ключ.")
         elif app.config["DEV_MODE"] and _is_local_request():
             tg_user = {
                 "id": app.config["DEV_USER_ID"],
@@ -378,9 +411,24 @@ def create_app(
             db.close()
 
     @app.after_request
+    def add_cors(response):
+        origin = request.headers.get("Origin", "").rstrip("/")
+        if origin and origin in app.config["CORS_ORIGINS"]:
+            response.headers["Access-Control-Allow-Origin"] = origin
+            response.headers["Access-Control-Allow-Methods"] = "GET, POST, DELETE, OPTIONS"
+            response.headers["Access-Control-Allow-Headers"] = (
+                "Content-Type, X-Telegram-Init-Data, X-Session-Id, X-Guest-Key"
+            )
+            response.headers["Access-Control-Expose-Headers"] = "X-Session-Id"
+            response.headers["Access-Control-Max-Age"] = "600"
+            response.headers.add("Vary", "Origin")
+        return response
+
+    @app.after_request
     def set_sid_cookie(response):
         sid = g.get("new_sid")
         if sid:
+            response.headers["X-Session-Id"] = sid
             response.set_cookie(
                 "ws_sid",
                 sid,
@@ -409,7 +457,7 @@ def create_app(
         raise exc
 
     def sid(create: bool = False) -> str | None:
-        value = request.cookies.get("ws_sid")
+        value = request.headers.get("X-Session-Id") or request.cookies.get("ws_sid")
         if not value and create:
             value = secrets.token_urlsafe(24)
             g.new_sid = value
@@ -424,6 +472,13 @@ def create_app(
     @app.get("/")
     def index():
         return send_from_directory(MINIAPP_DIR, "index.html")
+
+    @app.get("/<name>")
+    def miniapp_file(name: str):
+        # Те же файлы, что и на GitHub Pages: относительные пути в index.html
+        if name not in MINIAPP_FILES:
+            raise ApiError(404, "Не найдено.")
+        return send_from_directory(MINIAPP_DIR, name)
 
     @app.get("/healthz")
     def healthz():

@@ -257,6 +257,33 @@
     }
   }
 
+  const API_BASE = String(window.WORTSCHATZ_API_BASE || "").replace(/\/+$/, "");
+  const REMOTE_API = API_BASE !== "";
+  let sessionId = "";
+  let memoryGuestKey = "";
+
+  function guestKey() {
+    // Вне Telegram и с отдельным сервером: случайный ключ в localStorage
+    const name = "wortschatz_guest_key";
+    try {
+      let key = localStorage.getItem(name);
+      if (!key) {
+        key = randomKey();
+        localStorage.setItem(name, key);
+      }
+      return key;
+    } catch (error) {
+      if (!memoryGuestKey) memoryGuestKey = randomKey();
+      return memoryGuestKey;
+    }
+  }
+
+  function randomKey() {
+    const bytes = new Uint8Array(24);
+    crypto.getRandomValues(bytes);
+    return Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("");
+  }
+
   async function api(path, options = {}) {
     const { method = "GET", body = null } = options;
     const headers = {};
@@ -266,10 +293,12 @@
       payload = JSON.stringify(body);
     }
     if (tg?.initData) headers["X-Telegram-Init-Data"] = tg.initData;
+    else if (REMOTE_API) headers["X-Guest-Key"] = guestKey();
+    if (sessionId) headers["X-Session-Id"] = sessionId;
 
     let response;
     try {
-      response = await fetch(path, {
+      response = await fetch(API_BASE + path, {
         method,
         headers,
         body: payload,
@@ -278,6 +307,8 @@
     } catch (error) {
       throw new ApiError("Нет связи с сервером. Проверь интернет.", 0, null);
     }
+    const newSid = response.headers.get("X-Session-Id");
+    if (newSid) sessionId = newSid;
 
     let data = null;
     try {

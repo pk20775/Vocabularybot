@@ -55,13 +55,21 @@ def _env_flag(name: str, default: bool) -> bool:
 # --- Telegram Mini App ---
 WEBAPP_START = _env_flag("WEBAPP_START", True)
 WEBAPP_HOST = os.getenv("WEBAPP_HOST", "127.0.0.1").strip() or "127.0.0.1"
-WEBAPP_PORT = _env_int("WEBAPP_PORT", 8000)
+WEBAPP_PORT = _env_int("WEBAPP_PORT", _env_int("PORT", 8000))
 WEBAPP_AUTO_OPEN = _env_flag("WEBAPP_AUTO_OPEN", True)
 WEBAPP_URL = os.getenv("WEBAPP_URL", "").strip().rstrip("/")
 WEBAPP_DEV = _env_flag("WEBAPP_DEV", True)
 WEBAPP_DEV_USER_ID = _env_int("WEBAPP_DEV_USER_ID", -1)
 WEBAPP_DEV_USER_NAME = os.getenv("WEBAPP_DEV_USER_NAME", "Гость").strip() or "Гость"
 WEBAPP_SESSION_HOURS = max(1, _env_int("WEBAPP_SESSION_HOURS", 6))
+# Сайт на GitHub Pages: адреса, которым разрешено ходить в API (через запятую),
+# и вход «гостем» для обычного браузера вне Telegram.
+WEBAPP_CORS_ORIGINS = tuple(
+    item.strip().rstrip("/")
+    for item in os.getenv("WEBAPP_CORS_ORIGINS", "").split(",")
+    if item.strip()
+)
+WEBAPP_GUEST = _env_flag("WEBAPP_GUEST", False)
 
 
 def webapp_ready() -> bool:
